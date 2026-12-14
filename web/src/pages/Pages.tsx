@@ -11,7 +11,7 @@ export function Incidents() {
   const { summary: s } = useLive();
   if (!s) return <Waiting />;
   const problems = s.pods.filter((p) => p.health !== "ok" && p.phase !== "Succeeded");
-  const badSvcs = s.services.filter((x) => x.health !== "ok");
+  const badSvcs = s.services.filter((x) => x.health === "bad" || x.health === "warn");
   const inc = s.incidents ?? [];
   return (
     <>
@@ -191,10 +191,12 @@ export function Services() {
   const { summary: s } = useLive();
   const [q, setQ] = useState("");
   const [sys, setSys] = useState(true);
+  const [showIdle, setShowIdle] = useState(false);
   if (!s) return <Waiting />;
-  const rows = s.services.filter((x) => (!sys || (x.namespace !== "kube-system" && x.name !== "kubernetes")) &&
+  const idle = s.services.filter((x) => x.health === "idle");
+  const rows = s.services.filter((x) => (showIdle || x.health !== "idle") && (!sys || (x.namespace !== "kube-system" && x.name !== "kubernetes")) &&
     (!q || `${x.name} ${x.namespace} ${x.hostnames.join(" ")} ${x.lb_ips.join(" ")} ${x.cluster_ip}`.toLowerCase().includes(q.toLowerCase())));
-  const lbs = s.services.filter((x) => x.lb_ips.length);
+  const lbs = s.services.filter((x) => x.lb_ips.length && x.health !== "idle");
   return (
     <>
       <Row id="svc-lb" title="Entry points" note={`${lbs.length} LoadBalancer services`}>
@@ -216,6 +218,12 @@ export function Services() {
           </>
         }>
           <ServicesTable services={rows} nodes={s.nodes} />
+          {idle.length > 0 && (
+            <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 14px", borderTop: "1px solid var(--l1)", fontSize: 12, color: "var(--tx3)" }}>
+              <span>{idle.length} service{idle.length > 1 ? "s have" : " has"} no pods (scaled to zero, scheduled jobs between runs, or leftovers)</span>
+              <button className="cb" onClick={() => setShowIdle(!showIdle)} style={{ marginLeft: "auto", height: 26 }}>{showIdle ? "Hide" : "Show"}</button>
+            </div>
+          )}
         </Panel>
       </Row>
     </>

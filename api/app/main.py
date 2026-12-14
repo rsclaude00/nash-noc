@@ -84,9 +84,17 @@ def whoami(request: Request):
     }
 
 
+async def prom_ping() -> None:
+    """Touch Prometheus so the footer reports its real state from the first page load."""
+    try:
+        await prom.instant("vector(1)")
+    except Exception:
+        pass
+
+
 @app.get("/api/v1/summary")
 async def summary():
-    v, inc = await asyncio.gather(view(), incidents())
+    v, inc, _ = await asyncio.gather(view(), incidents(), prom_ping())
     s = shape.summarize(v["nodes"], v["pods"], v["services"], v["events"])
     live = [i for i in (inc or []) if i["state"] == "Triggered"]
     s["alerts"] = None if inc is None else {
@@ -94,7 +102,9 @@ async def summary():
         "warning": sum(1 for i in live if i["severity"] != "critical"),
         "silenced": sum(1 for i in inc if i["state"] == "Silenced"),
     }
-    if any(i["severity"] == "critical" for i in live) and s["status"] == "ok":
+    if s["status"] != "down" and any(i["severity"] == "critical" for i in live):
+        s["status"] = "outage"
+    elif live and s["status"] == "ok":
         s["status"] = "degraded"
     s["incidents"] = inc
     s["nodes"] = v["nodes"]

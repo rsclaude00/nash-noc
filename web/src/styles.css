@@ -45,7 +45,7 @@ html,body{background:#0D0E10}
 .rh[aria-expanded="false"] svg{transform:rotate(-90deg)}
 .row2{display:flex;flex-wrap:wrap;gap:8px}
 .chip{font-size:11.5px;padding:3px 8px;border-radius:3px;white-space:nowrap}
-.chip.ok{background:var(--okB);color:var(--okT)}.chip.warn{background:var(--waB);color:var(--waT)}.chip.bad{background:var(--crB);color:var(--crT)}.chip.mute{background:var(--l2);color:var(--tx2)}
+.chip.ok{background:var(--okB);color:var(--okT)}.chip.warn{background:var(--waB);color:var(--waT)}.chip.bad{background:var(--crB);color:var(--crT)}.chip.mute,.chip.idle{background:var(--l2);color:var(--tx2)}
 .soon{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;min-height:150px;padding:24px;text-align:center;color:var(--tx3);font-size:12.5px;border-top:1px solid var(--l1)}
 .soon b{color:var(--tx2);font-weight:500}
 .copyb{font:inherit;font-family:var(--fm);font-size:12px;cursor:pointer;padding:3px 6px;margin-left:-6px;border:1px solid transparent;border-radius:3px;background:transparent;color:var(--tx)}

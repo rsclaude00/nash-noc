@@ -1,5 +1,5 @@
 import type { CSSProperties } from "react";
-import { hms, nodeColor, usePoll, useLive, type Forecast, type Grid, type Latency, type Summary } from "../api";
+import { age, hms, nodeColor, STATUS_TEXT, usePoll, useLive, type Forecast, type Grid, type Latency, type Summary } from "../api";
 import Chart, { type Mark, type Series } from "../components/Chart";
 import Gauge, { GaugeGrid } from "../components/Gauge";
 import { Panel, Row, Soon, Spark } from "../components/Panel";
@@ -62,25 +62,29 @@ export default function Overview({ cy }: { cy: boolean }) {
   const live = incidents.filter((i) => i.state === "Triggered");
   const critN = live.filter((i) => i.severity === "critical").length + bad.length;
   const warnN = live.filter((i) => i.severity !== "critical").length + problems.length - bad.length;
-  const starts = [...live.map((i) => i.started), ...problems.map((p) => p.created)].filter((x): x is string => !!x);
+  const starts = live.map((i) => i.started).filter((x): x is string => !!x); // real incident start times only, never pod age
   const oldest = starts.length ? starts.reduce((a, b) => (b < a ? b : a)) : null;
   const leadAlert = live.find((i) => i.severity === "critical") ?? live[0];
   const leadPod = bad[0] ?? problems[0];
-  const statusWord = s.status === "ok" ? "OPERATIONAL" : s.status === "down" ? "NODE DOWN" : "DEGRADED";
-  const hue = s.status === "ok" ? "#B6FF3B" : s.status === "down" ? "#FF4545" : "#FFB020";
-  const hueRGB = s.status === "ok" ? "182,255,59" : s.status === "down" ? "255,69,69" : "255,176,32";
+  const st = STATUS_TEXT[s.status];
+  const statusWord = st.cyber;
+  const hue = st.tone === "ok" ? "#B6FF3B" : st.tone === "bad" ? "#FF4545" : "#FFB020";
+  const hueRGB = st.tone === "ok" ? "182,255,59" : st.tone === "bad" ? "255,69,69" : "255,176,32";
+  const openCount = live.length + problems.filter((p) => !live.some((i) => i.targets.includes(p.name))).length;
+  const reason = leadAlert ? leadAlert.summary : leadPod ? `${leadPod.namespace}/${leadPod.name} ${leadPod.status}` : null;
   const linked = !!prom?.linked;
 
   const big = (c: string) => ({ fontFamily: "'JetBrains Mono',monospace", fontSize: 26, fontWeight: 700, marginTop: 4, color: c, textShadow: `0 0 14px ${c}66` });
   const bar = (c: string, w: number) => ({ height: 2, marginTop: 10, width: `${Math.max(2, Math.min(100, w))}%`, background: c, boxShadow: `0 0 8px ${c}` });
-  const svcOk = s.services_total - s.services_unhealthy;
+  const svcLive = s.services_total - (s.services_idle ?? 0);
+  const svcOk = svcLive - s.services_unhealthy;
   const lastChange = s.changes.find((c) => c.source !== "GIT");
   const sit: [string, string, string, number][] = [
     ["CRIT", String(critN).padStart(2, "0"), "#FF4545", critN ? 100 : 4],
     ["WARN", String(warnN).padStart(2, "0"), "#FFB020", warnN ? 66 : 4],
     ["SILENCED", String(s.alerts?.silenced ?? 0).padStart(2, "0"), "#00E5FF", (s.alerts?.silenced ?? 0) ? 33 : 4],
     ["NODES", `${s.nodes_ready}/${s.nodes_total}`, "#B6FF3B", (s.nodes_ready / Math.max(1, s.nodes_total)) * 100],
-    ["SERVICES OK", `${svcOk}/${s.services_total}`, "#FF2E97", (svcOk / Math.max(1, s.services_total)) * 100],
+    ["SERVICES OK", `${svcOk}/${svcLive}`, "#FF2E97", (svcOk / Math.max(1, svcLive)) * 100],
     ["LAST CHANGE", lastChange ? hms(lastChange.time).replace(/:\d\d$/, "") : "—", "#00E5FF", 50],
   ];
 
@@ -91,7 +95,7 @@ export default function Overview({ cy }: { cy: boolean }) {
     { label: "Nodes ready", val: `${s.nodes_ready}`, unit: `of ${s.nodes_total}`, sub: s.nodes_ready === s.nodes_total ? "all kubelets reporting" : "a node is not ready", color: "var(--ok)", vc: s.nodes_ready === s.nodes_total ? "var(--tx0)" : "var(--crT)", spark: [] },
     { label: "Pods running", val: `${s.pods_running}`, unit: `of ${s.pods_total}`, sub: `${s.namespaces} namespaces`, color: "var(--ac)", vc: "var(--tx0)", spark: spark("pods_running", "running") },
     { label: "Open incidents", val: `${live.length + problems.filter((p) => !live.some((i) => i.targets.includes(p.name))).length}`, unit: "open", sub: s.alerts ? `${s.alerts.critical} critical · ${s.alerts.warning} warning alerts` : "pod state only · Alertmanager not linked", color: "var(--cr)", vc: critN ? "var(--crT)" : warnN ? "var(--waT)" : "var(--tx0)", spark: spark("pods_problem", "problems") },
-    { label: "Services healthy", val: `${svcOk}`, unit: `of ${s.services_total}`, sub: `${s.loadbalancers} LoadBalancer · ${s.services_unhealthy} unhealthy`, color: "var(--n2)", vc: s.services_unhealthy ? "var(--waT)" : "var(--tx0)", spark: [] },
+    { label: "Services healthy", val: `${svcOk}`, unit: `of ${svcLive}`, sub: `${s.services_unhealthy} unhealthy · ${s.services_idle ?? 0} idle · ${s.loadbalancers} LB`, color: "var(--n2)", vc: s.services_unhealthy ? "var(--waT)" : "var(--tx0)", spark: [] },
     { label: "Cluster CPU", val: s.cpu_pct == null ? "—" : s.cpu_pct.toFixed(1), unit: "%", sub: linked ? `Prometheus · ${prom?.range}` : "metrics-server, live", color: "var(--n1)", vc: "var(--tx0)", spark: spark("cpu_cluster", "cpu") },
     { label: "Changes", val: `${s.changes.filter((c) => c.source !== "GIT" && Date.now() - new Date(c.time).getTime() < 86400000).length}`, unit: "last 24h", sub: lastChange ? `latest: ${lastChange.object.split("/")[1]} ${lastChange.ok ? "✓" : "failed"}` : "no Flux changes recorded", color: "var(--wa)", vc: "var(--tx0)", spark: [] },
   ];
@@ -132,6 +136,17 @@ export default function Overview({ cy }: { cy: boolean }) {
               </div>
             ))}
           </div>
+        </section>
+      )}
+
+      {!cy && (
+        <section className="pn" aria-label="Cluster status" style={{ marginTop: 10, marginBottom: 2, flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 12, padding: "14px 18px", borderLeft: `3px solid var(--${st.tone === "ok" ? "ok" : st.tone === "warn" ? "wa" : "cr"})` }}>
+          <span style={{ width: 10, height: 10, borderRadius: "50%", background: `var(--${st.tone === "ok" ? "ok" : st.tone === "warn" ? "wa" : "cr"})`, boxShadow: `0 0 0 4px var(--${st.tone === "ok" ? "okB" : st.tone === "warn" ? "waB" : "crB"})` }} />
+          <span style={{ fontSize: 17, fontWeight: 500, color: "var(--tx0)" }}>{st.classic}</span>
+          <span style={{ fontSize: 12.5, color: "var(--tx3)", minWidth: 0 }}>
+            {openCount ? `${openCount} open incident${openCount > 1 ? "s" : ""}${reason ? ` · ${reason}` : ""}` : `${s.nodes_ready}/${s.nodes_total} nodes ready · ${s.pods_running} pods running · no open incidents`}
+          </span>
+          <span className="m" style={{ marginLeft: "auto", fontSize: 11.5, color: "var(--tx3)" }}>{oldest && openCount ? `open for ${hms(oldest)}` : lastChange ? `last change ${age(lastChange.time)} ago` : ""}</span>
         </section>
       )}
 
@@ -194,7 +209,7 @@ export default function Overview({ cy }: { cy: boolean }) {
       <Row id="ov-svc" title="Services and changes" note="2 panels">
         <div className="row2">
           <Panel title="Service endpoints" note="from the Kubernetes API · click an IP to copy" right={<a href="#/services">All services</a>} style={{ flex: "2 1 640px" }}>
-            <ServicesTable services={s.services.filter((x) => x.namespace !== "kube-system" && x.name !== "kubernetes")} nodes={s.nodes} limit={8} />
+            <ServicesTable services={s.services.filter((x) => x.health !== "idle" && x.namespace !== "kube-system" && x.name !== "kubernetes")} nodes={s.nodes} limit={8} />
           </Panel>
           <Panel title="Change and event stream" note="Flux, Helm, Git and Kubernetes warnings" right={<a href="#/incidents">Timeline</a>} style={{ flex: "1 1 360px" }}>
             <Stream items={toStream(s.changes, s.events)} limit={9} />
