@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { age, bytes, copy, hms, nodeColor, shortDays, SOURCE_COLORS, type Change, type ForecastRow, type Health, type Incident, type KEvent, type Node, type Pod, type Service } from "../api";
 
-const STATUS: Record<Health, string> = { ok: "Healthy", warn: "Degraded", bad: "Down" };
+const STATUS: Record<Health, string> = { ok: "Healthy", warn: "Degraded", bad: "Down", idle: "No pods" };
 
 export function Chip({ h, children }: { h: Health | "mute"; children: ReactNode }) {
   return <span className={`chip ${h}`}>{children}</span>;
@@ -57,7 +57,7 @@ export function ServicesTable({ services, nodes, limit }: { services: Service[];
   );
 }
 
-const PSTAT: Record<Health, Health> = { ok: "ok", warn: "warn", bad: "bad" };
+const PSTAT: Record<Health, Health> = { ok: "ok", warn: "warn", bad: "bad", idle: "idle" };
 
 export function PodsTable({ pods, nodes, showNode = true }: { pods: Pod[]; nodes: Node[]; showNode?: boolean }) {
   if (!pods.length) return <div className="soon"><b>No pods</b></div>;

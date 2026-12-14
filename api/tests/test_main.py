@@ -30,7 +30,7 @@ def test_whoami_without_headers():
 
 def test_summary_endpoint_fixture_mode():
     s = client.get("/api/v1/summary").json()
-    assert s["nodes_total"] == 4 and s["status"] == "degraded"
+    assert s["nodes_total"] == 4 and s["status"] == "outage"
     assert s["nodes"][0]["name"] == "k3s-master"
 
 

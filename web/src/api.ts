@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 
-export type Health = "ok" | "warn" | "bad";
+export type Health = "ok" | "warn" | "bad" | "idle";
 
 export type Node = {
   name: string; roles: string[]; ready: boolean; schedulable: boolean; pressure: string[]; health: Health;
@@ -24,9 +24,9 @@ export type Service = {
 export type KEvent = { time: string; namespace: string; kind: string; object: string; reason: string; message: string; count: number };
 
 export type Summary = {
-  status: "ok" | "degraded" | "down";
+  status: "ok" | "degraded" | "outage" | "down";
   nodes_ready: number; nodes_total: number; pods_running: number; pods_total: number; pods_problem: number;
-  services_total: number; services_unhealthy: number; loadbalancers: number; namespaces: number; warnings_1h: number;
+  services_total: number; services_unhealthy: number; services_idle: number; loadbalancers: number; namespaces: number; warnings_1h: number;
   metrics_available: boolean; cpu_pct: number | null; mem_pct: number | null;
   nodes: Node[]; events: KEvent[]; pods: Pod[]; services: Service[];
   alerts: { critical: number; warning: number; silenced: number } | null;
@@ -158,3 +158,10 @@ export function shortDays(d: number | null): string {
 }
 
 export const SOURCE_COLORS: Record<string, string> = { GIT: "var(--s2)", FLUX: "var(--ac)", HELM: "var(--n2)", ALERT: "var(--crT)", K8S: "var(--waT)" };
+
+export const STATUS_TEXT: Record<Summary["status"], { classic: string; cyber: string; tone: "ok" | "warn" | "bad" }> = {
+  ok: { classic: "All systems operational", cyber: "OPERATIONAL", tone: "ok" },
+  degraded: { classic: "Degraded performance", cyber: "DEGRADED", tone: "warn" },
+  outage: { classic: "Outage", cyber: "OUTAGE", tone: "bad" },
+  down: { classic: "Node down", cyber: "NODE DOWN", tone: "bad" },
+};

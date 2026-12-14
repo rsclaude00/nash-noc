@@ -193,7 +193,9 @@ def shape_services(services: dict, pods: list[dict], hostnames: dict) -> list[di
         ready = sum(1 for p in backing if p["health"] == "ok")
         if not selector:
             health = "ok"
-        elif not backing or ready == 0:
+        elif not backing:
+            health = "idle"  # nothing scheduled behind it (scaled to 0, unused): not an incident
+        elif ready == 0:
             health = "bad"
         elif ready < len(backing):
             health = "warn"
@@ -220,7 +222,7 @@ def shape_services(services: dict, pods: list[dict], hostnames: dict) -> list[di
             "has_selector": bool(selector),
             "health": health,
         })
-    out.sort(key=lambda s: ({"bad": 0, "warn": 1, "ok": 2}[s["health"]], s["namespace"], s["name"]))
+    out.sort(key=lambda s: ({"bad": 0, "warn": 1, "ok": 2, "idle": 3}[s["health"]], s["namespace"], s["name"]))
     return out
 
 
@@ -269,7 +271,8 @@ def summarize(nodes: list[dict], pods: list[dict], services: list[dict], events:
         "pods_total": len(pods),
         "pods_problem": len(problems),
         "services_total": len(services),
-        "services_unhealthy": sum(1 for s in services if s["health"] != "ok"),
+        "services_unhealthy": sum(1 for s in services if s["health"] in ("bad", "warn")),
+        "services_idle": sum(1 for s in services if s["health"] == "idle"),
         "loadbalancers": sum(1 for s in services if s["type"] == "LoadBalancer"),
         "namespaces": len({p["namespace"] for p in pods}),
         "warnings_1h": len(events),
@@ -279,5 +282,11 @@ def summarize(nodes: list[dict], pods: list[dict], services: list[dict], events:
         "problems": [
             {k: p[k] for k in ("namespace", "name", "status", "health", "node", "restarts")} for p in problems[:25]
         ],
-        "status": "down" if any(not n["ready"] for n in nodes) else ("degraded" if problems or any(s["health"] == "bad" for s in services) else "ok"),
+        # Red/yellow/green. Node down > outage (a service with pods but none ready) > degraded (any
+        # unhealthy pod or partly-ready service) > ok. Alerts are folded in by the API. Idle services
+        # (no pods at all) never count.
+        "status": ("down" if any(not n["ready"] for n in nodes)
+                   else "outage" if any(s["health"] == "bad" for s in services)
+                   else "degraded" if problems or any(s["health"] == "warn" for s in services)
+                   else "ok"),
     }

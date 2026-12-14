@@ -54,7 +54,7 @@ def test_summary():
     pods, nodes, svcs = _view()
     ev = shape.shape_events(FIXTURES["events"])
     s = shape.summarize(nodes, pods, svcs, ev)
-    assert s["nodes_ready"] == 4 and s["status"] == "degraded"
+    assert s["nodes_ready"] == 4 and s["status"] == "outage"  # loki: pods exist, none ready
     assert s["pods_problem"] == 1 and s["warnings_1h"] == 1
 
 
@@ -89,3 +89,19 @@ def test_pod_metrics_attached():
     pods = shape.shape_pods(FIXTURES["pods"], FIXTURES["pod_metrics"])
     by = {p["name"]: p for p in pods}
     assert by["prometheus-0"]["cpu"] == 0.38 and by["loki-0"]["cpu"] is None
+
+
+def test_service_without_pods_is_idle_not_degraded():
+    svc = {"items": [{"metadata": {"namespace": "x", "name": "scaled-down"}, "spec": {"selector": {"app": "gone"}, "ports": []}, "status": {}}]}
+    s = shape.shape_services(svc, [], {})[0]
+    assert s["health"] == "idle"
+    summ = shape.summarize([], [], [s], [])
+    assert summ["status"] == "ok" and summ["services_unhealthy"] == 0 and summ["services_idle"] == 1
+
+
+def test_status_levels():
+    def svc(h):
+        return {"health": h, "type": "ClusterIP"}
+    assert shape.summarize([], [], [svc("ok"), svc("idle")], [])["status"] == "ok"
+    assert shape.summarize([], [], [svc("warn")], [])["status"] == "degraded"
+    assert shape.summarize([], [], [svc("bad"), svc("warn")], [])["status"] == "outage"
