@@ -110,3 +110,107 @@ FIXTURES = {
          "involvedObject": {"kind": "Pod", "namespace": "noc", "name": "noc-api-1"}},
     ]},
 }
+
+
+# ---- Flux objects, alerts and Prometheus samples for fixture mode -------------------------------
+
+FIXTURES["kustomizations"] = {"items": [
+    {"metadata": {"name": "apps"}, "status": {"lastAppliedRevision": "main@sha1:4e1c9a2f00aa",
+     "conditions": [{"type": "Ready", "status": "True", "lastTransitionTime": _ago(minutes=42),
+                     "message": "Applied revision: main@sha1:4e1c9a2f00aa"}]}},
+    {"metadata": {"name": "infra-auth"}, "status": {"lastAppliedRevision": "main@sha1:0f8d71dc11bb",
+     "conditions": [{"type": "Ready", "status": "True", "lastTransitionTime": _ago(hours=20),
+                     "message": "Applied revision: main@sha1:0f8d71dc11bb"}]}},
+]}
+FIXTURES["helmreleases"] = {"items": [
+    {"metadata": {"name": "sealed-secrets"}, "status": {
+        "conditions": [{"type": "Ready", "status": "True", "lastTransitionTime": _ago(days=1)}],
+        "history": [{"chartName": "sealed-secrets", "chartVersion": "2.22.0", "appVersion": "0.41.2",
+                     "status": "deployed", "lastDeployed": _ago(days=1)}]}},
+]}
+FIXTURES["gitrepositories"] = {"items": [
+    {"metadata": {"name": "flux-system"}, "status": {"artifact": {"revision": "main@sha1:4e1c9a2f00aa", "lastUpdateTime": _ago(minutes=43)}}},
+]}
+
+_ALERTS = [
+    {"labels": {"alertname": "KubePodCrashLooping", "severity": "warning", "namespace": "monitoring", "pod": "loki-0"},
+     "annotations": {"summary": "Pod is crash looping.", "description": "Pod monitoring/loki-0 is in waiting state (reason: CrashLoopBackOff).",
+                     "runbook_url": "https://runbooks.prometheus-operator.dev/runbooks/kubernetes/kubepodcrashlooping"},
+     "startsAt": _ago(minutes=38), "status": {"state": "active"}},
+    {"labels": {"alertname": "Watchdog", "severity": "none"}, "annotations": {}, "startsAt": _ago(days=3), "status": {"state": "active"}},
+]
+
+
+class FixtureAlerts:
+    async def alerts(self):
+        return _ALERTS
+
+    def status(self):
+        return "ok"
+
+
+class FixtureProm:
+    import math as _m
+
+    NODES = ["k3s-master", "k3s-worker1", "k3s-worker2", "k3s-worker3"]
+
+    def status(self):
+        return "ok"
+
+    def _wave(self, base, amp, seed, n):
+        return [max(0.1, base + amp * self._m.sin(i / 7 + seed) + amp * 0.4 * self._m.sin(i / 2.3 + seed * 3)) for i in range(n)]
+
+    async def range(self, q, rng):
+        import time
+
+        from .prom import Q, RANGES
+
+        span, step = RANGES[rng]
+        end = int(time.time()) // step * step
+        start = end - span
+        n = span // step + 1
+        ts = [start + i * step for i in range(n)]
+
+        def series(labels, vals):
+            return {"metric": labels, "values": [[t, str(v)] for t, v in zip(ts, vals)]}
+
+        if q == Q["cpu_node"]:
+            res = [series({"nodename": nm}, self._wave(b, 6, i, n)) for i, (nm, b) in enumerate(zip(self.NODES, [20, 34, 15, 72]))]
+        elif q == Q["mem_node"]:
+            res = [series({"nodename": nm}, self._wave(b, 2, i, n)) for i, (nm, b) in enumerate(zip(self.NODES, [40, 53, 31, 86]))]
+        elif q == Q["latency"]:
+            paths = [("Gateway DNS", 1.2, 0.4), ("AdGuard DNS", 6, 3), ("Traefik", 0.9, 0.3), ("Internet HTTPS", 24, 8)]
+            res = [series({"path": p}, self._wave(b, a, i, n)) for i, (p, b, a) in enumerate(paths)]
+        else:
+            base = {"cpu_cluster": 37, "mem_cluster": 53, "pods_running": 9, "pods_problem": 1}
+            k = next((k for k, v in Q.items() if v == q), "x")
+            res = [series({}, [round(v) if k.startswith("pods") else v for v in self._wave(base.get(k, 1), 1, 1, n)])]
+        return res, start, end, step
+
+    async def instant(self, q):
+        from .prom import Q
+
+        def v(labels, x):
+            return {"metric": labels, "value": [0, str(x)]}
+
+        G = 1024**3
+        fs = [("k3s-worker3", "/var/lib/longhorn", "/dev/sdb1", 256 * G, 41 * G, -2.6 * G / 86400),
+              ("k3s-master", "/", "/dev/sda2", 64 * G, 30 * G, -0.1 * G / 86400),
+              ("k3s-worker1", "/var/lib/longhorn", "/dev/sdb1", 256 * G, 160 * G, -0.4 * G / 86400)]
+        lab = lambda n, m, d: {"nodename": n, "mountpoint": m, "device": d}  # noqa: E731
+        if q == Q["fs_avail"]:
+            return [v(lab(n, m, d), a) for n, m, d, s, a, r in fs]
+        if q == Q["fs_size"]:
+            return [v(lab(n, m, d), s) for n, m, d, s, a, r in fs]
+        if q == Q["fs_deriv"]:
+            return [v(lab(n, m, d), r) for n, m, d, s, a, r in fs]
+        pv = [("monitoring", "storage-loki-0", 50 * G, 38 * G, 1.1 * G / 86400), ("authelia", "authelia-data", 0.25 * G, 0.01 * G, 0)]
+        if q == Q["pvc_used"]:
+            return [v({"namespace": ns, "persistentvolumeclaim": n}, u) for ns, n, c, u, r in pv]
+        if q == Q["pvc_cap"]:
+            return [v({"namespace": ns, "persistentvolumeclaim": n}, c) for ns, n, c, u, r in pv]
+        if q == Q["pvc_deriv"]:
+            return [v({"namespace": ns, "persistentvolumeclaim": n}, r) for ns, n, c, u, r in pv]
+        if q == Q["probe_ok"]:
+            return [v({"path": p}, 1) for p in ["Gateway DNS", "AdGuard DNS", "Traefik", "Internet HTTPS"]]
+        return []

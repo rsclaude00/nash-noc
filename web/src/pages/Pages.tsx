@@ -3,29 +3,36 @@ import { age, bytes, nodeColor, usePoll, useLive, type NodeDetail } from "../api
 import Gauge, { GaugeGrid } from "../components/Gauge";
 import { Panel, Row, Soon } from "../components/Panel";
 import PodMap from "../components/PodMap";
-import { Chip, CopyIP, IncidentsTable, PodsTable, ServicesTable } from "../components/tables";
-import { Waiting } from "./Overview";
+import Chart from "../components/Chart";
+import { Chip, CopyIP, IncidentTable, PodsTable, ServicesTable, Stream, toStream } from "../components/tables";
+import { changeMarks, ForecastPanel, gridSeries, LatencyPanel, Waiting } from "./Overview";
 
 export function Incidents() {
   const { summary: s } = useLive();
   if (!s) return <Waiting />;
   const problems = s.pods.filter((p) => p.health !== "ok" && p.phase !== "Succeeded");
   const badSvcs = s.services.filter((x) => x.health !== "ok");
+  const inc = s.incidents ?? [];
   return (
     <>
-      <Row id="inc-open" title="Open incidents" note={`${problems.length} workloads`}>
-        <Panel title="Unhealthy workloads" note="derived from pod state · Alertmanager correlation arrives next">
-          <IncidentsTable pods={problems} />
+      <Row id="inc-open" title="Open incidents" note={s.incidents == null ? "Alertmanager not linked · pod state only" : `${inc.filter((i) => i.state === "Triggered").length} triggered · ${inc.filter((i) => i.state === "Silenced").length} silenced`}>
+        <Panel title="Incidents" note="Alertmanager alerts grouped by alert and scope, plus unhealthy pods no alert covers">
+          <IncidentTable incidents={inc} pods={problems} linked={s.incidents != null} />
         </Panel>
+      </Row>
+      <Row id="inc-chg" title="What changed" note="Flux, Helm and Git · newest first">
+        <div className="row2">
+          <Panel title="Change timeline" note={`${s.changes.length} recorded changes`} style={{ flex: "1 1 520px" }}>
+            <Stream items={toStream(s.changes, [])} />
+          </Panel>
+          <Panel title="Kubernetes warnings" note={`${s.warnings_1h} in the last hour`} style={{ flex: "1 1 520px" }}>
+            <EventsTable />
+          </Panel>
+        </div>
       </Row>
       <Row id="inc-svc" title="Affected services" note={`${badSvcs.length} services`}>
         <Panel title="Services without healthy endpoints">
           {badSvcs.length ? <ServicesTable services={badSvcs} nodes={s.nodes} /> : <div className="soon"><b>All services have healthy endpoints</b></div>}
-        </Panel>
-      </Row>
-      <Row id="inc-ev" title="Warning events" note="last hour">
-        <Panel title="Kubernetes warnings" note={`${s.warnings_1h} events`}>
-          <EventsTable />
         </Panel>
       </Row>
     </>
@@ -109,7 +116,7 @@ export function Infrastructure() {
 }
 
 export function NodePage({ name }: { name: string }) {
-  const { summary: s } = useLive();
+  const { summary: s, prom } = useLive();
   const { data, error } = usePoll<NodeDetail>(`/api/v1/nodes/${encodeURIComponent(name)}`);
   if (!data || !s) return error ? <div className="soon"><b>Couldn't load {name}</b><span>{error}</span></div> : <Waiting />;
   const n = data.node;
@@ -134,6 +141,20 @@ export function NodePage({ name }: { name: string }) {
           ))}
         </div>
       </Row>
+      {prom?.linked && (
+        <Row id="nd-ts" title="Utilization over time" note={`Prometheus · ${prom.range} · Flux changes marked`}>
+          <div className="row2">
+            {([["CPU", prom.cpu_node], ["Memory", prom.mem_node]] as const).map(([label, g]) => {
+              const { series, times } = gridSeries(g, () => nodeColor(s.nodes, n.name));
+              return (
+                <Panel key={label} title={`${label} utilization`} style={{ flex: "1 1 480px" }}>
+                  <Chart series={series.filter((x) => x.name === n.name)} times={times} ymax={100} unit="%" thr={label === "CPU" ? 80 : 85} thrLabel={`alert ${label === "CPU" ? 80 : 85}%`} fmt={(v) => `${v.toFixed(1)}%`} marks={changeMarks(s)} empty={`No ${label.toLowerCase()} series for ${n.name} in Prometheus`} />
+                </Panel>
+              );
+            })}
+          </div>
+        </Row>
+      )}
       <Row id="nd-sat" title="Saturation" note="resource instruments">
         <Panel title="Resource instruments" note="metrics-server · live">
           <GaugeGrid items={[
@@ -152,9 +173,7 @@ export function NodePage({ name }: { name: string }) {
               ))}
             </tbody></table>
           </Panel>
-          <Panel title="Storage" note="ZFS pools, Longhorn replicas" style={{ flex: "1 1 360px" }}>
-            <Soon what="Disk and volume usage for this node" when="the Prometheus milestone" />
-          </Panel>
+          <ForecastPanel node={n.name} style={{ flex: "1 1 360px" }} />
         </div>
       </Row>
       <Row id="nd-wl" title="Workloads" note="2 panels">
@@ -205,10 +224,10 @@ export function Services() {
 
 export function Network() {
   return (
-    <Row id="net" title="Network health" note="planned">
+    <Row id="net" title="Network health" note="blackbox exporter probes from inside the cluster">
       <div className="row2">
-        <Panel title="Path latency and loss" style={{ flex: "1 1 480px" }}><Soon what="Gateway, DNS, internet and VPN probes" when="the Prometheus milestone (blackbox exporter)" /></Panel>
-        <Panel title="Interfaces and throughput" style={{ flex: "1 1 480px" }}><Soon what="Per-node and WAN throughput" when="the Prometheus milestone" /></Panel>
+        <LatencyPanel title="Probe latency by path" style={{ flex: "2 1 640px" }} />
+        <Panel title="Interfaces and throughput" style={{ flex: "1 1 360px" }}><Soon what="Per-node and WAN throughput" when="a later milestone" /></Panel>
       </div>
     </Row>
   );

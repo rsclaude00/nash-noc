@@ -52,3 +52,44 @@ jobs:
           tags: |
             ghcr.io/${{ github.repository_owner }}/nash-noc-${{ matrix.component }}:sha-${{ github.sha }}
             ghcr.io/${{ github.repository_owner }}/nash-noc-${{ matrix.component }}:latest
+
+  # Deploy = a PR in the GitOps repo that pins the new image tag. Riley merges it; Flux rolls it out.
+  # Needs the GITOPS_TOKEN secret: a fine-grained PAT scoped to k3s-nash-gitops only
+  # (Contents: read/write, Pull requests: read/write). Without it this job skips with a warning.
+  release-pr:
+    needs: images
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Open release PR in the GitOps repo
+        env:
+          GH_TOKEN: ${{ secrets.GITOPS_TOKEN }}
+          REPO: ${{ github.repository_owner }}/k3s-nash-gitops
+        run: |
+          set -euo pipefail
+          if [ -z "${GH_TOKEN}" ]; then
+            echo "::warning::GITOPS_TOKEN is not set, so no release PR was opened."
+            exit 0
+          fi
+          SHORT="${GITHUB_SHA::7}"
+          TAG="sha-${GITHUB_SHA}"
+          BRANCH="noc-release-${SHORT}"
+          git clone --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" gitops
+          cd gitops
+          sed -i -E "s/^(\s*newTag: )sha-[0-9a-f]+\s*$/\1${TAG}/" apps/noc/kustomization.yaml
+          test "$(grep -c "newTag: ${TAG}" apps/noc/kustomization.yaml)" -eq 2 || { echo "::error::could not pin both images"; exit 1; }
+          if git diff --quiet; then echo "Already pinned to ${SHORT}"; exit 0; fi
+          git switch -c "${BRANCH}"
+          git -c user.name="nash-noc release" -c user.email="noreply@github.com" \
+            commit -am "noc: release ${SHORT}" -m "Pins nash-noc-api and nash-noc-web to ${TAG}, built from ${GITHUB_REPOSITORY}@${GITHUB_SHA}."
+          git push origin "${BRANCH}"
+          URL=$(gh pr create -R "${REPO}" --base main --head "${BRANCH}" \
+            --title "noc: release ${SHORT}" \
+            --body "Deploys [${GITHUB_REPOSITORY}@${SHORT}](https://github.com/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA}). Merging this is the deploy; Flux applies it within 10 minutes.")
+          echo "Opened ${URL}"
+          for n in $(gh pr list -R "${REPO}" --state open --json number,headRefName \
+                     --jq ".[] | select(.headRefName | startswith(\"noc-release-\")) | select(.headRefName != \"${BRANCH}\") | .number"); do
+            gh pr close "$n" -R "${REPO}" --delete-branch --comment "Superseded by ${URL}"
+          done
