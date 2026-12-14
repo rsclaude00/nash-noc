@@ -95,6 +95,13 @@ FIXTURES = {
             {"match": "Host(`grafana.example.home`)", "services": [{"name": "grafana"}]}]}},
     ]},
     "ingresses": {"items": []},
+    "pod_metrics": {"items": [
+        {"metadata": {"namespace": ns, "name": n}, "containers": [{"usage": {"cpu": c, "memory": "64Mi"}}]}
+        for ns, n, c in [("noc", "noc-api-1", "4m"), ("noc", "noc-web-1", "1m"), ("noc", "noc-web-2", "1m"),
+                         ("authelia", "authelia-1", "3m"), ("adguard", "adguard-1", "12m"),
+                         ("monitoring", "grafana-1", "40m"), ("monitoring", "prometheus-0", "380m"),
+                         ("traefik", "traefik-1", "25m")]
+    ]},
     "events": {"items": [
         {"type": "Warning", "reason": "BackOff", "message": "Back-off restarting failed container loki",
          "count": 14, "lastTimestamp": _ago(minutes=3),

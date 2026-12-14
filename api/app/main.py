@@ -20,7 +20,7 @@ async def view() -> dict:
         raise HTTPException(502, f"Kubernetes API: {e}")
     except Exception as e:  # network errors, timeouts
         raise HTTPException(502, f"Kubernetes API unreachable: {type(e).__name__}")
-    pods = shape.shape_pods(raw["pods"])
+    pods = shape.shape_pods(raw["pods"], raw.get("pod_metrics"))
     nodes = shape.shape_nodes(raw["nodes"], raw["node_metrics"], pods)
     hosts = shape.service_hostnames(raw["ingressroutes"], raw["ingresses"])
     services = shape.shape_services(raw["services"], pods, hosts)
@@ -58,7 +58,9 @@ async def summary():
     v = await view()
     s = shape.summarize(v["nodes"], v["pods"], v["services"], v["events"])
     s["nodes"] = v["nodes"]
-    s["events"] = v["events"][:10]
+    s["events"] = v["events"][:20]
+    s["pods"] = [_public_pod(p) for p in v["pods"]]
+    s["services"] = v["services"]
     return s
 
 
