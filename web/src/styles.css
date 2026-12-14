@@ -1,0 +1,35 @@
+:root {
+  --bg: #0e1116; --panel: #161b22; --line: #2a313c; --text: #e6e9ef; --muted: #8b95a5;
+  --accent: #4c8dff; --good: #3fb950; --bad: #f85149;
+  --font: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+}
+:root[data-skin="cyber"] {
+  --bg: #07060d; --panel: #0f0d1c; --line: #2b1f4d; --text: #e8f7ff; --muted: #7d7aa8;
+  --accent: #00f0ff; --good: #39ff88; --bad: #ff2d6f;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--font); }
+.top { display: flex; justify-content: space-between; align-items: center; padding: 14px 24px; border-bottom: 1px solid var(--line); background: var(--panel); }
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 600; letter-spacing: .02em; }
+.mark { width: 10px; height: 10px; border-radius: 2px; background: var(--accent); }
+.env { font-size: 12px; color: var(--muted); border: 1px solid var(--line); padding: 2px 8px; border-radius: 4px; }
+.right { display: flex; align-items: center; gap: 18px; }
+.skin { display: flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.skin button { background: none; border: 0; color: var(--muted); padding: 6px 12px; cursor: pointer; font: inherit; font-size: 13px; }
+.skin button.on { background: var(--accent); color: var(--bg); }
+.clock { font-family: var(--mono); font-size: 13px; display: flex; gap: 6px; }
+.clock span { color: var(--muted); }
+main { padding: 28px 24px; max-width: 1200px; margin: 0 auto; }
+h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0 0 12px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 18px; }
+.label { font-size: 12px; color: var(--muted); }
+.value { font-size: 22px; font-weight: 600; margin: 6px 0 4px; }
+.value.good { color: var(--good); }
+.value.bad { color: var(--bad); }
+.meta { font-size: 12px; color: var(--muted); font-family: var(--mono); }
+@media (max-width: 640px) {
+  .top { flex-direction: column; align-items: flex-start; gap: 10px; }
+  .right { flex-wrap: wrap; gap: 10px; }
+}
