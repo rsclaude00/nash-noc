@@ -1,12 +1,10 @@
-import { useEffect, useState } from "react";
-import { usePoll } from "./api";
-import Nodes, { NodeDetailPage } from "./pages/Nodes";
+import { useEffect, useRef, useState } from "react";
+import { LiveContext, usePoll, type Sample, type Summary, type Who } from "./api";
+import Shell, { type Skin } from "./components/Shell";
 import Overview from "./pages/Overview";
-import Pods from "./pages/Pods";
-import Services from "./pages/Services";
+import { Diagnostics, Incidents, Infrastructure, Network, NodePage, Services } from "./pages/Pages";
 
-type Skin = "classic" | "cyber";
-type Who = { user: string | null; name: string | null };
+const MAX_SAMPLES = 240; // one hour at the 15 s poll
 
 function loadSkin(): Skin {
   try {
@@ -16,86 +14,67 @@ function loadSkin(): Skin {
   }
 }
 
-function fmt(d: Date, timeZone: string) {
-  return d.toLocaleTimeString("en-US", { timeZone, hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
-}
-
 function useHash() {
   const [hash, setHash] = useState(window.location.hash || "#/");
   useEffect(() => {
-    const on = () => {
-      setHash(window.location.hash || "#/");
-      window.scrollTo(0, 0);
-    };
+    const on = () => { setHash(window.location.hash || "#/"); window.scrollTo(0, 0); };
     window.addEventListener("hashchange", on);
     return () => window.removeEventListener("hashchange", on);
   }, []);
   return hash;
 }
 
-const NAV = [
-  { href: "#/", label: "Overview", match: (h: string) => h === "#/" },
-  { href: "#/nodes", label: "Nodes", match: (h: string) => h.startsWith("#/nodes") },
-  { href: "#/services", label: "Services", match: (h: string) => h.startsWith("#/services") },
-  { href: "#/pods", label: "Pods", match: (h: string) => h.startsWith("#/pods") },
-];
-
-function Page({ hash }: { hash: string }) {
-  const [path, query = ""] = hash.slice(1).split("?");
-  const node = path.match(/^\/nodes\/(.+)$/);
-  if (node) return <NodeDetailPage name={decodeURIComponent(node[1])} />;
-  if (path === "/nodes") return <Nodes />;
-  if (path === "/services") return <Services />;
-  if (path === "/pods") return <Pods key={query} problemsOnly={new URLSearchParams(query).get("problems") === "1"} />;
-  return <Overview />;
-}
-
 export default function App() {
-  const [skin, setSkin] = useState<Skin>(loadSkin);
-  const [now, setNow] = useState(new Date());
+  const [skin, setSkinState] = useState<Skin>(loadSkin);
+  const setSkin = (k: Skin) => {
+    setSkinState(k);
+    try { localStorage.setItem("nash-noc-skin", k); } catch { /* not persisted */ }
+  };
   const hash = useHash();
+  const { data: summary, error, updated, latency } = usePoll<Summary>("/api/v1/summary", 15000);
   const who = usePoll<Who>("/api/v1/whoami", 300000).data;
 
+  // Keep a rolling in-browser history so sparklines and the CPU chart have something to draw
+  // until Prometheus is wired in. It is real data, just only since the page was opened.
+  const [history, setHistory] = useState<Sample[]>([]);
+  const last = useRef<number | null>(null);
   useEffect(() => {
-    const t = setInterval(() => setNow(new Date()), 1000);
-    return () => clearInterval(t);
-  }, []);
+    if (!summary || !updated || updated === last.current) return;
+    last.current = updated;
+    const byNode: Record<string, number | null> = {};
+    summary.nodes.forEach((n) => { byNode[n.name] = n.cpu_pct; });
+    setHistory((h) => [...h, {
+      t: updated, cpu: summary.cpu_pct, mem: summary.mem_pct, running: summary.pods_running,
+      problems: summary.pods.filter((p) => p.health !== "ok" && p.phase !== "Succeeded").length,
+      warnings: summary.warnings_1h, byNode,
+    }].slice(-MAX_SAMPLES));
+  }, [summary, updated]);
 
-  useEffect(() => {
-    document.documentElement.dataset.skin = skin;
-    try {
-      localStorage.setItem("nash-noc-skin", skin);
-    } catch {
-      /* storage unavailable: skin just won't persist */
-    }
-  }, [skin]);
+  const path = hash.slice(1).split("?")[0] || "/";
+  const node = path.match(/^\/nodes\/(.+)$/);
+  let route = "#/", title = "Cluster command", crumbs: [string, string][] = [["Dashboards", "#/"], ["Operations", "#/"]];
+  let page = <Overview cy={skin === "cyber"} />;
+  if (node) {
+    const name = decodeURIComponent(node[1]);
+    route = "#/infrastructure"; title = name; crumbs = [["Infrastructure", "#/infrastructure"], ["Nodes", "#/infrastructure"]];
+    page = <NodePage key={name} name={name} />;
+  } else if (path === "/incidents") {
+    route = "#/incidents"; title = "Incident console"; crumbs = [["Operations", "#/"]]; page = <Incidents />;
+  } else if (path === "/infrastructure") {
+    route = "#/infrastructure"; title = "Infrastructure"; crumbs = [["Dashboards", "#/"]]; page = <Infrastructure />;
+  } else if (path === "/services") {
+    route = "#/services"; title = "Services"; crumbs = [["Dashboards", "#/"]]; page = <Services />;
+  } else if (path === "/network") {
+    route = "#/network"; title = "Network"; crumbs = [["Dashboards", "#/"]]; page = <Network />;
+  } else if (path === "/diagnostics") {
+    route = "#/diagnostics"; title = "Diagnostics"; crumbs = [["Tools", "#/diagnostics"]]; page = <Diagnostics />;
+  }
 
   return (
-    <div className="shell">
-      <header className="top">
-        <div className="brand">
-          <span className="mark" />
-          <span>NASH NOC</span>
-          <span className="env">K3S-NASH</span>
-        </div>
-        <nav className="nav">
-          {NAV.map((n) => (
-            <a key={n.href} href={n.href} className={n.match(hash.split("?")[0]) ? "on" : ""}>{n.label}</a>
-          ))}
-        </nav>
-        <div className="right">
-          <div className="skin">
-            <button className={skin === "classic" ? "on" : ""} onClick={() => setSkin("classic")}>Classic</button>
-            <button className={skin === "cyber" ? "on" : ""} onClick={() => setSkin("cyber")}>Cyber</button>
-          </div>
-          <div className="clock"><span>UTC</span>{fmt(now, "UTC")}</div>
-          <div className="clock"><span>PST</span>{fmt(now, "America/Los_Angeles")}</div>
-          {who?.user && <div className="who" title={`Signed in as ${who.user}`}>{(who.name || who.user).slice(0, 1).toUpperCase()}</div>}
-        </div>
-      </header>
-      <main>
-        <Page hash={hash} />
-      </main>
-    </div>
+    <LiveContext.Provider value={{ summary, error, updated, latency, history, who }}>
+      <Shell skin={skin} setSkin={setSkin} route={route} title={title} crumbs={crumbs}>
+        {page}
+      </Shell>
+    </LiveContext.Provider>
   );
 }

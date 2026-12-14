@@ -16,7 +16,7 @@ def test_quantities():
 
 
 def _view():
-    pods = shape.shape_pods(FIXTURES["pods"])
+    pods = shape.shape_pods(FIXTURES["pods"], FIXTURES["pod_metrics"])
     nodes = shape.shape_nodes(FIXTURES["nodes"], FIXTURES["node_metrics"], pods)
     hosts = shape.service_hostnames(FIXTURES["ingressroutes"], FIXTURES["ingresses"])
     svcs = shape.shape_services(FIXTURES["services"], pods, hosts)
@@ -66,3 +66,26 @@ def test_host_parsing():
 def test_old_events_dropped():
     ev = {"items": [{"type": "Warning", "lastTimestamp": "2020-01-01T00:00:00Z", "involvedObject": {}}]}
     assert shape.shape_events(ev, now=datetime.now(timezone.utc)) == []
+
+
+def test_completed_init_container_is_healthy():
+    p = {"metadata": {"namespace": "x", "name": "speaker"}, "spec": {"containers": [{"name": "a"}]},
+         "status": {"phase": "Running",
+                    "initContainerStatuses": [{"state": {"terminated": {"reason": "Completed", "exitCode": 0}}}],
+                    "containerStatuses": [{"ready": True, "restartCount": 8, "state": {"running": {}}}]}}
+    v = shape.pod_view(p)
+    assert v["health"] == "ok" and v["status"] == "Running"
+
+
+def test_failed_init_container_is_flagged():
+    p = {"metadata": {"namespace": "x", "name": "bad"}, "spec": {"containers": [{"name": "a"}]},
+         "status": {"phase": "Pending",
+                    "initContainerStatuses": [{"state": {"terminated": {"reason": "Error", "exitCode": 1}}}],
+                    "containerStatuses": [{"ready": False, "state": {"waiting": {"reason": "PodInitializing"}}}]}}
+    assert shape.pod_view(p)["status"] == "Error"
+
+
+def test_pod_metrics_attached():
+    pods = shape.shape_pods(FIXTURES["pods"], FIXTURES["pod_metrics"])
+    by = {p["name"]: p for p in pods}
+    assert by["prometheus-0"]["cpu"] == 0.38 and by["loki-0"]["cpu"] is None

@@ -46,8 +46,11 @@ def pod_view(p: dict) -> dict:
         if "waiting" in state and state["waiting"].get("reason"):
             reason = state["waiting"]["reason"]
             break
-        if "terminated" in state and state["terminated"].get("reason") and phase != "Succeeded":
-            reason = state["terminated"]["reason"]
+        term = state.get("terminated")
+        # A container that exited 0 (e.g. a finished init container) is normal, not a problem.
+        if term and term.get("exitCode", 0) != 0 and phase != "Succeeded":
+            reason = term.get("reason") or "Error"
+            break
     if m.get("deletionTimestamp"):
         reason = "Terminating"
     status = reason or st.get("reason") or phase
@@ -78,8 +81,22 @@ def pod_view(p: dict) -> dict:
     }
 
 
-def shape_pods(pods: dict) -> list[dict]:
-    out = [pod_view(p) for p in _items(pods)]
+def shape_pods(pods: dict, pod_metrics: dict | None = None) -> list[dict]:
+    use = {}
+    for i in _items(pod_metrics):
+        m = _meta(i)
+        cs = i.get("containers") or []
+        use[(m.get("namespace"), m.get("name"))] = (
+            sum(cpu_cores((c.get("usage") or {}).get("cpu")) for c in cs),
+            sum(mem_bytes((c.get("usage") or {}).get("memory")) for c in cs),
+        )
+    out = []
+    for p in _items(pods):
+        v = pod_view(p)
+        u = use.get((v["namespace"], v["name"]))
+        v["cpu"] = round(u[0], 4) if u else None
+        v["mem"] = u[1] if u else None
+        out.append(v)
     out.sort(key=lambda p: ({"bad": 0, "warn": 1, "ok": 2}[p["health"]], p["namespace"] or "", p["name"] or ""))
     return out
 

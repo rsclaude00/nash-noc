@@ -17,11 +17,12 @@ PATHS = {
     "services": "/api/v1/services",
     "events": "/api/v1/events",
     "node_metrics": "/apis/metrics.k8s.io/v1beta1/nodes",
+    "pod_metrics": "/apis/metrics.k8s.io/v1beta1/pods",
     "ingressroutes": "/apis/traefik.io/v1alpha1/ingressroutes",
     "ingresses": "/apis/networking.k8s.io/v1/ingresses",
 }
 # Optional APIs: missing (404) or forbidden (403) just means "no data", not an error.
-OPTIONAL = {"node_metrics", "ingressroutes", "ingresses", "events"}
+OPTIONAL = {"node_metrics", "pod_metrics", "ingressroutes", "ingresses", "events"}
 
 
 class KubeError(Exception):
