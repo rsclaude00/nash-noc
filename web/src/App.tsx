@@ -1,7 +1,11 @@
 import { useEffect, useState } from "react";
+import { usePoll } from "./api";
+import Nodes, { NodeDetailPage } from "./pages/Nodes";
+import Overview from "./pages/Overview";
+import Pods from "./pages/Pods";
+import Services from "./pages/Services";
 
 type Skin = "classic" | "cyber";
-type Version = { version: string; time: string };
 type Who = { user: string | null; name: string | null };
 
 function loadSkin(): Skin {
@@ -16,12 +20,41 @@ function fmt(d: Date, timeZone: string) {
   return d.toLocaleTimeString("en-US", { timeZone, hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
 
+function useHash() {
+  const [hash, setHash] = useState(window.location.hash || "#/");
+  useEffect(() => {
+    const on = () => {
+      setHash(window.location.hash || "#/");
+      window.scrollTo(0, 0);
+    };
+    window.addEventListener("hashchange", on);
+    return () => window.removeEventListener("hashchange", on);
+  }, []);
+  return hash;
+}
+
+const NAV = [
+  { href: "#/", label: "Overview", match: (h: string) => h === "#/" },
+  { href: "#/nodes", label: "Nodes", match: (h: string) => h.startsWith("#/nodes") },
+  { href: "#/services", label: "Services", match: (h: string) => h.startsWith("#/services") },
+  { href: "#/pods", label: "Pods", match: (h: string) => h.startsWith("#/pods") },
+];
+
+function Page({ hash }: { hash: string }) {
+  const [path, query = ""] = hash.slice(1).split("?");
+  const node = path.match(/^\/nodes\/(.+)$/);
+  if (node) return <NodeDetailPage name={decodeURIComponent(node[1])} />;
+  if (path === "/nodes") return <Nodes />;
+  if (path === "/services") return <Services />;
+  if (path === "/pods") return <Pods key={query} problemsOnly={new URLSearchParams(query).get("problems") === "1"} />;
+  return <Overview />;
+}
+
 export default function App() {
   const [skin, setSkin] = useState<Skin>(loadSkin);
   const [now, setNow] = useState(new Date());
-  const [ver, setVer] = useState<Version | null>(null);
-  const [who, setWho] = useState<Who | null>(null);
-  const [apiErr, setApiErr] = useState(false);
+  const hash = useHash();
+  const who = usePoll<Who>("/api/v1/whoami", 300000).data;
 
   useEffect(() => {
     const t = setInterval(() => setNow(new Date()), 1000);
@@ -37,16 +70,6 @@ export default function App() {
     }
   }, [skin]);
 
-  useEffect(() => {
-    Promise.all([fetch("/api/v1/version"), fetch("/api/v1/whoami")])
-      .then(async ([v, w]) => {
-        if (!v.ok || !w.ok) throw new Error("api");
-        setVer(await v.json());
-        setWho(await w.json());
-      })
-      .catch(() => setApiErr(true));
-  }, []);
-
   return (
     <div className="shell">
       <header className="top">
@@ -55,6 +78,11 @@ export default function App() {
           <span>NASH NOC</span>
           <span className="env">K3S-NASH</span>
         </div>
+        <nav className="nav">
+          {NAV.map((n) => (
+            <a key={n.href} href={n.href} className={n.match(hash.split("?")[0]) ? "on" : ""}>{n.label}</a>
+          ))}
+        </nav>
         <div className="right">
           <div className="skin">
             <button className={skin === "classic" ? "on" : ""} onClick={() => setSkin("classic")}>Classic</button>
@@ -62,32 +90,11 @@ export default function App() {
           </div>
           <div className="clock"><span>UTC</span>{fmt(now, "UTC")}</div>
           <div className="clock"><span>PST</span>{fmt(now, "America/Los_Angeles")}</div>
+          {who?.user && <div className="who" title={`Signed in as ${who.user}`}>{(who.name || who.user).slice(0, 1).toUpperCase()}</div>}
         </div>
       </header>
-
       <main>
-        <section>
-          <h2>Pipeline check</h2>
-          <div className="cards">
-            <div className="card">
-              <div className="label">API</div>
-              <div className={"value " + (apiErr ? "bad" : ver ? "good" : "")}>
-                {apiErr ? "Unreachable" : ver ? "Online" : "Checking…"}
-              </div>
-              <div className="meta">{ver ? `version ${ver.version}` : " "}</div>
-            </div>
-            <div className="card">
-              <div className="label">Signed in as</div>
-              <div className="value">{who?.name || who?.user || "—"}</div>
-              <div className="meta">via Authelia forward-auth</div>
-            </div>
-            <div className="card">
-              <div className="label">Web</div>
-              <div className="value good">Online</div>
-              <div className="meta">skin: {skin}</div>
-            </div>
-          </div>
-        </section>
+        <Page hash={hash} />
       </main>
     </div>
   );
