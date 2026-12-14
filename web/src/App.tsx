@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { LiveContext, usePoll, type Sample, type Summary, type Who } from "./api";
+import { LiveContext, RANGES, usePoll, type History, type Range, type Sample, type Summary, type Who } from "./api";
 import Shell, { type Skin } from "./components/Shell";
 import Overview from "./pages/Overview";
 import { Diagnostics, Incidents, Infrastructure, Network, NodePage, Services } from "./pages/Pages";
@@ -11,6 +11,15 @@ function loadSkin(): Skin {
     return localStorage.getItem("nash-noc-skin") === "cyber" ? "cyber" : "classic";
   } catch {
     return "classic";
+  }
+}
+
+function loadRange(): Range {
+  try {
+    const r = localStorage.getItem("nash-noc-range");
+    return RANGES.some(([k]) => k === r) ? (r as Range) : "6h";
+  } catch {
+    return "6h";
   }
 }
 
@@ -33,6 +42,12 @@ export default function App() {
   const hash = useHash();
   const { data: summary, error, updated, latency } = usePoll<Summary>("/api/v1/summary", 15000);
   const who = usePoll<Who>("/api/v1/whoami", 300000).data;
+  const [range, setRangeState] = useState<Range>(loadRange);
+  const setRange = (r: Range) => {
+    setRangeState(r);
+    try { localStorage.setItem("nash-noc-range", r); } catch { /* not persisted */ }
+  };
+  const prom = usePoll<History>(`/api/v1/history?range=${range}`, 60000).data;
 
   // Keep a rolling in-browser history so sparklines and the CPU chart have something to draw
   // until Prometheus is wired in. It is real data, just only since the page was opened.
@@ -71,7 +86,7 @@ export default function App() {
   }
 
   return (
-    <LiveContext.Provider value={{ summary, error, updated, latency, history, who }}>
+    <LiveContext.Provider value={{ summary, error, updated, latency, history, who, range, setRange, prom }}>
       <Shell skin={skin} setSkin={setSkin} route={route} title={title} crumbs={crumbs}>
         {page}
       </Shell>

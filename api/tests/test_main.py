@@ -43,3 +43,20 @@ def test_node_detail_and_404():
 def test_services_and_pods_endpoints():
     assert any(s["lb_ips"] for s in client.get("/api/v1/services").json())
     assert all(p["namespace"] == "noc" for p in client.get("/api/v1/pods?namespace=noc").json())
+
+
+def test_summary_has_incidents_and_changes():
+    s = client.get("/api/v1/summary").json()
+    assert s["alerts"]["warning"] == 1 and s["incidents"][0]["alertname"] == "KubePodCrashLooping"
+    assert s["changes"] and s["sources"]["prometheus"] == "ok"
+
+
+def test_history_latency_forecast():
+    h = client.get("/api/v1/history?range=1h").json()
+    assert h["linked"] and set(h["cpu_node"]["series"]) >= {"k3s-master", "k3s-worker3"}
+    assert len(h["cpu_node"]["times"]) == len(h["cpu_node"]["series"]["k3s-master"])
+    lat = client.get("/api/v1/latency?range=6h").json()
+    assert "AdGuard DNS" in lat["series"] and lat["up"]["Traefik"] is True
+    f = client.get("/api/v1/forecast").json()
+    assert f["rows"] and f["window"] == "3d"
+    assert client.get("/api/v1/history?range=2y").status_code == 400

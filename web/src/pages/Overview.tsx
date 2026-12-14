@@ -1,9 +1,10 @@
-import { hms, nodeColor, useLive } from "../api";
-import Chart from "../components/Chart";
+import type { CSSProperties } from "react";
+import { hms, nodeColor, usePoll, useLive, type Forecast, type Grid, type Latency, type Summary } from "../api";
+import Chart, { type Mark, type Series } from "../components/Chart";
 import Gauge, { GaugeGrid } from "../components/Gauge";
 import { Panel, Row, Soon, Spark } from "../components/Panel";
 import PodMap from "../components/PodMap";
-import { IncidentsTable, ServicesTable } from "../components/tables";
+import { ForecastTable, IncidentTable, ServicesTable, Stream, toStream } from "../components/tables";
 import Topology from "../components/Topology";
 
 export function Waiting() {
@@ -11,48 +12,99 @@ export function Waiting() {
   return <div className="soon" style={{ borderTop: 0 }}><b>{error ? "Can't reach the NOC API" : "Connecting to the cluster…"}</b>{error && <span>{error}</span>}</div>;
 }
 
+export const changeMarks = (s: Summary): Mark[] =>
+  s.changes.filter((c) => c.source !== "GIT").map((c) => ({ t: new Date(c.time).getTime(), label: `${c.source.toLowerCase()} ${c.revision ?? c.object.split("/")[1]}`, ok: c.ok }));
+
+export function gridSeries(g: Grid | undefined, color: (name: string) => string): { series: Series[]; times: number[] } {
+  if (!g) return { series: [], times: [] };
+  return { times: g.times, series: Object.entries(g.series).map(([name, data]) => ({ name, color: color(name), data })) };
+}
+
+const LAT_COLORS = ["var(--s0)", "var(--s1)", "var(--s2)", "var(--s3)", "var(--n3)", "var(--n1)"];
+
+export function LatencyPanel({ style, title = "Network latency by path" }: { style?: CSSProperties; title?: string }) {
+  const { range } = useLive();
+  const { data, error } = usePoll<Latency>(`/api/v1/latency?range=${range}`, 60000);
+  const names = Object.keys(data?.series ?? {});
+  const down = Object.entries(data?.up ?? {}).filter(([, up]) => !up).map(([p]) => p);
+  return (
+    <Panel title={title} note={down.length ? `${down.join(", ")} failing` : "blackbox probes · 30s"} style={style}>
+      {error ? <div className="soon"><b>Prometheus unavailable</b><span>{error}</span></div>
+        : !data ? <div className="soon"><b>Loading…</b></div>
+          : !data.linked ? <Soon what="Probe latency to gateway, DNS, Traefik and the internet" when="Prometheus linked to the NOC" />
+            : <Chart series={names.map((n, i) => ({ name: n, color: LAT_COLORS[i % LAT_COLORS.length], data: data.series?.[n] ?? [] }))}
+                times={data.times ?? []} ymax={Math.max(40, Math.ceil(Math.max(0, ...names.flatMap((n) => (data.series?.[n] ?? []).filter((v): v is number => v != null))) / 20) * 20)}
+                unit="" thr={30} thrLabel="SLO 30 ms" fmt={(v) => `${v.toFixed(1)} ms`} empty="No probe data yet: the blackbox exporter isn't reporting" />}
+    </Panel>
+  );
+}
+
+export function ForecastPanel({ style, node }: { style?: CSSProperties; node?: string }) {
+  const { data, error } = usePoll<Forecast>("/api/v1/forecast", 300000);
+  const rows = (data?.rows ?? []).filter((r) => !node || r.node === node);
+  return (
+    <Panel title={node ? "Storage" : "Capacity forecast"} note={`linear fit, ${data?.window ?? "3d"} window`} style={style}>
+      {error ? <div className="soon"><b>Prometheus unavailable</b><span>{error}</span></div>
+        : !data ? <div className="soon"><b>Loading…</b></div>
+          : !data.linked ? <Soon what="Days until disks and volumes fill up" when="Prometheus linked to the NOC" />
+            : <ForecastTable rows={node ? rows : rows.slice(0, 8)} />}
+    </Panel>
+  );
+}
+
 export default function Overview({ cy }: { cy: boolean }) {
-  const { summary: s, history } = useLive();
+  const { summary: s, history: local, prom } = useLive();
   if (!s) return <Waiting />;
 
   const problems = s.pods.filter((p) => p.health !== "ok" && p.phase !== "Succeeded");
   const bad = problems.filter((p) => p.health === "bad");
-  const oldest = problems.reduce<string | null>((a, p) => (!a || p.created < a ? p.created : a), null);
-  const lead = bad[0] ?? problems[0];
+  const incidents = (s.incidents ?? []);
+  const live = incidents.filter((i) => i.state === "Triggered");
+  const critN = live.filter((i) => i.severity === "critical").length + bad.length;
+  const warnN = live.filter((i) => i.severity !== "critical").length + problems.length - bad.length;
+  const starts = [...live.map((i) => i.started), ...problems.map((p) => p.created)].filter((x): x is string => !!x);
+  const oldest = starts.length ? starts.reduce((a, b) => (b < a ? b : a)) : null;
+  const leadAlert = live.find((i) => i.severity === "critical") ?? live[0];
+  const leadPod = bad[0] ?? problems[0];
   const statusWord = s.status === "ok" ? "OPERATIONAL" : s.status === "down" ? "NODE DOWN" : "DEGRADED";
   const hue = s.status === "ok" ? "#B6FF3B" : s.status === "down" ? "#FF4545" : "#FFB020";
   const hueRGB = s.status === "ok" ? "182,255,59" : s.status === "down" ? "255,69,69" : "255,176,32";
+  const linked = !!prom?.linked;
 
   const big = (c: string) => ({ fontFamily: "'JetBrains Mono',monospace", fontSize: 26, fontWeight: 700, marginTop: 4, color: c, textShadow: `0 0 14px ${c}66` });
   const bar = (c: string, w: number) => ({ height: 2, marginTop: 10, width: `${Math.max(2, Math.min(100, w))}%`, background: c, boxShadow: `0 0 8px ${c}` });
   const svcOk = s.services_total - s.services_unhealthy;
+  const lastChange = s.changes.find((c) => c.source !== "GIT");
   const sit: [string, string, string, number][] = [
-    ["CRIT", String(bad.length).padStart(2, "0"), "#FF4545", bad.length ? 100 : 4],
-    ["WARN", String(problems.length - bad.length).padStart(2, "0"), "#FFB020", problems.length - bad.length ? 66 : 4],
-    ["EVENTS 1H", String(s.warnings_1h).padStart(2, "0"), "#00E5FF", Math.min(100, s.warnings_1h * 10)],
+    ["CRIT", String(critN).padStart(2, "0"), "#FF4545", critN ? 100 : 4],
+    ["WARN", String(warnN).padStart(2, "0"), "#FFB020", warnN ? 66 : 4],
+    ["SILENCED", String(s.alerts?.silenced ?? 0).padStart(2, "0"), "#00E5FF", (s.alerts?.silenced ?? 0) ? 33 : 4],
     ["NODES", `${s.nodes_ready}/${s.nodes_total}`, "#B6FF3B", (s.nodes_ready / Math.max(1, s.nodes_total)) * 100],
-    ["PODS UP", `${s.pods_running}`, "#00E5FF", (s.pods_running / Math.max(1, s.pods_total)) * 100],
     ["SERVICES OK", `${svcOk}/${s.services_total}`, "#FF2E97", (svcOk / Math.max(1, s.services_total)) * 100],
+    ["LAST CHANGE", lastChange ? hms(lastChange.time).replace(/:\d\d$/, "") : "—", "#00E5FF", 50],
   ];
 
-  const H = history;
+  const one = (g: Grid | undefined) => (g ? Object.values(g.series)[0] ?? [] : []);
+  const spark = (pk: "cpu_cluster" | "pods_running" | "pods_problem", lk: "cpu" | "running" | "problems") =>
+    linked ? one(prom?.[pk]) : local.map((h) => h[lk]);
   const stats: { label: string; val: string; unit: string; sub: string; color: string; vc: string; spark: (number | null)[] }[] = [
     { label: "Nodes ready", val: `${s.nodes_ready}`, unit: `of ${s.nodes_total}`, sub: s.nodes_ready === s.nodes_total ? "all kubelets reporting" : "a node is not ready", color: "var(--ok)", vc: s.nodes_ready === s.nodes_total ? "var(--tx0)" : "var(--crT)", spark: [] },
-    { label: "Pods running", val: `${s.pods_running}`, unit: `of ${s.pods_total}`, sub: `${s.namespaces} namespaces`, color: "var(--ac)", vc: "var(--tx0)", spark: H.map((h) => h.running) },
-    { label: "Problem pods", val: `${problems.length}`, unit: problems.length === 1 ? "pod" : "pods", sub: bad.length ? `${bad.length} failing hard` : problems.length ? "degraded, not failing" : "nothing needs attention", color: "var(--cr)", vc: bad.length ? "var(--crT)" : problems.length ? "var(--waT)" : "var(--tx0)", spark: H.map((h) => h.problems) },
+    { label: "Pods running", val: `${s.pods_running}`, unit: `of ${s.pods_total}`, sub: `${s.namespaces} namespaces`, color: "var(--ac)", vc: "var(--tx0)", spark: spark("pods_running", "running") },
+    { label: "Open incidents", val: `${live.length + problems.filter((p) => !live.some((i) => i.targets.includes(p.name))).length}`, unit: "open", sub: s.alerts ? `${s.alerts.critical} critical · ${s.alerts.warning} warning alerts` : "pod state only · Alertmanager not linked", color: "var(--cr)", vc: critN ? "var(--crT)" : warnN ? "var(--waT)" : "var(--tx0)", spark: spark("pods_problem", "problems") },
     { label: "Services healthy", val: `${svcOk}`, unit: `of ${s.services_total}`, sub: `${s.loadbalancers} LoadBalancer · ${s.services_unhealthy} unhealthy`, color: "var(--n2)", vc: s.services_unhealthy ? "var(--waT)" : "var(--tx0)", spark: [] },
-    { label: "Cluster CPU", val: s.cpu_pct == null ? "—" : s.cpu_pct.toFixed(1), unit: "%", sub: "metrics-server, live", color: "var(--n1)", vc: "var(--tx0)", spark: H.map((h) => h.cpu) },
-    { label: "Warning events", val: `${s.warnings_1h}`, unit: "last hour", sub: s.events[0] ? `latest: ${s.events[0].reason}` : "quiet", color: "var(--wa)", vc: s.warnings_1h ? "var(--waT)" : "var(--tx0)", spark: H.map((h) => h.warnings) },
+    { label: "Cluster CPU", val: s.cpu_pct == null ? "—" : s.cpu_pct.toFixed(1), unit: "%", sub: linked ? `Prometheus · ${prom?.range}` : "metrics-server, live", color: "var(--n1)", vc: "var(--tx0)", spark: spark("cpu_cluster", "cpu") },
+    { label: "Changes", val: `${s.changes.filter((c) => c.source !== "GIT" && Date.now() - new Date(c.time).getTime() < 86400000).length}`, unit: "last 24h", sub: lastChange ? `latest: ${lastChange.object.split("/")[1]} ${lastChange.ok ? "✓" : "failed"}` : "no Flux changes recorded", color: "var(--wa)", vc: "var(--tx0)", spark: [] },
   ];
 
   const cores = s.nodes.reduce((a, n) => a + n.cpu_cores, 0);
   const gib = s.nodes.reduce((a, n) => a + n.mem_bytes, 0) / 1024 ** 3;
   const podsUsed = s.nodes.reduce((a, n) => a + n.pods, 0), podsMax = s.nodes.reduce((a, n) => a + n.pods_max, 0);
   const hot = [...s.nodes].sort((a, b) => (b.mem_pct ?? 0) - (a.mem_pct ?? 0))[0];
-
-  const times = H.map((h) => h.t);
-  const cpuSeries = s.nodes.map((n) => ({ name: n.name, color: nodeColor(s.nodes, n.name), data: H.map((h) => h.byNode[n.name] ?? null) }));
   const hottest = [...s.nodes].sort((a, b) => (b.cpu_pct ?? 0) - (a.cpu_pct ?? 0))[0];
+
+  const color = (n: string) => nodeColor(s.nodes, n);
+  const cpu = linked ? gridSeries(prom?.cpu_node, color)
+    : { times: local.map((h) => h.t), series: s.nodes.map((n) => ({ name: n.name, color: color(n.name), data: local.map((h) => h.byNode[n.name] ?? null) })) };
 
   return (
     <>
@@ -65,7 +117,10 @@ export default function Overview({ cy }: { cy: boolean }) {
               {oldest && <span style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 12, color: "#9FC3D1" }}>T+<span style={{ color: "#FFFFFF" }}>{hms(oldest)}</span></span>}
             </div>
             <div style={{ fontSize: 14, letterSpacing: ".04em", color: "#BFE9F5" }}>
-              {lead ? <>{problems.length} workload{problems.length > 1 ? "s" : ""} need{problems.length > 1 ? "" : "s"} attention <span style={{ color: "#FF2E97" }}>//</span> {lead.namespace}/{lead.name} {lead.status}</> : <>All nodes ready <span style={{ color: "#FF2E97" }}>//</span> every workload healthy</>}
+              {leadAlert ? <>{live.length} alert incident{live.length > 1 ? "s" : ""} open <span style={{ color: "#FF2E97" }}>//</span> {leadAlert.summary}</>
+                : leadPod ? <>{problems.length} workload{problems.length > 1 ? "s" : ""} need{problems.length > 1 ? "" : "s"} attention <span style={{ color: "#FF2E97" }}>//</span> {leadPod.namespace}/{leadPod.name} {leadPod.status}</>
+                  : <>All nodes ready <span style={{ color: "#FF2E97" }}>//</span> no open incidents</>}
+              {lastChange && !lastChange.ok && <> <span style={{ color: "#FF2E97" }}>//</span> {lastChange.object} failed</>}
             </div>
           </div>
           <div style={{ flex: "3 1 560px", display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(110px, 1fr))", borderLeft: "1px solid #132131" }}>
@@ -89,7 +144,7 @@ export default function Overview({ cy }: { cy: boolean }) {
                 <span className="n" style={{ fontSize: 30, fontWeight: 300, letterSpacing: "-.01em", color: k.vc }}>{k.val}</span>
                 <span style={{ fontSize: 13, color: "var(--tx3)" }}>{k.unit}</span>
               </div>
-              <div style={{ padding: "0 14px", fontSize: 11.5, color: "var(--tx3)", position: "relative", zIndex: 1 }}>{k.sub}</div>
+              <div style={{ padding: "0 14px", fontSize: 11.5, color: "var(--tx3)", position: "relative", zIndex: 1, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{k.sub}</div>
               <Spark values={k.spark} color={k.color} />
             </div>
           ))}
@@ -104,8 +159,8 @@ export default function Overview({ cy }: { cy: boolean }) {
 
       <Row id="ov-inc" title="Incidents and saturation" note="2 panels">
         <div className="row2">
-          <Panel title="Active incidents" note={`${problems.length} unhealthy workload${problems.length === 1 ? "" : "s"} · from pod state`} right={<a href="#/incidents">Open console</a>} style={{ flex: "2 1 640px" }}>
-            <IncidentsTable pods={problems.slice(0, 6)} />
+          <Panel title="Active incidents" note={s.incidents == null ? "pod state · Alertmanager not linked" : `${live.length} alert incident${live.length === 1 ? "" : "s"} · ${s.alerts?.silenced ?? 0} silenced`} right={<a href="#/incidents">Open console</a>} style={{ flex: "2 1 640px" }}>
+            <IncidentTable incidents={incidents.slice(0, 6)} pods={problems.slice(0, 6)} linked={s.incidents != null} />
           </Panel>
           <Panel title="Cluster saturation" note={`${s.nodes_total} nodes · live`} right={<a href="#/infrastructure">Nodes</a>} style={{ flex: "1 1 400px" }}>
             <GaugeGrid items={[
@@ -118,14 +173,12 @@ export default function Overview({ cy }: { cy: boolean }) {
         </div>
       </Row>
 
-      <Row id="ov-ts" title="Utilization and latency" note="2 panels">
+      <Row id="ov-ts" title="Utilization and latency" note="2 panels · Flux changes marked">
         <div className="row2">
-          <Panel title="CPU utilization by node" note={hottest ? `${hottest.name} running hottest · since page opened` : undefined} style={{ flex: "1 1 520px" }}>
-            <Chart series={cpuSeries} times={times} ymax={100} unit="%" thr={80} thrLabel="alert 80%" fmt={(v) => `${v.toFixed(1)}%`} />
+          <Panel title="CPU utilization by node" note={hottest ? `${hottest.name} running hottest · ${linked ? "Prometheus" : "since page opened"}` : undefined} style={{ flex: "1 1 520px" }}>
+            <Chart series={cpu.series} times={cpu.times} ymax={100} unit="%" thr={80} thrLabel="alert 80%" fmt={(v) => `${v.toFixed(1)}%`} marks={changeMarks(s)} />
           </Panel>
-          <Panel title="Network latency p95 by path" note="synthetic probes" style={{ flex: "1 1 520px" }}>
-            <Soon what="Latency probes to gateway, DNS, internet and VPN" when="the Prometheus milestone (blackbox exporter)" />
-          </Panel>
+          <LatencyPanel style={{ flex: "1 1 520px" }} />
         </div>
       </Row>
 
@@ -134,9 +187,7 @@ export default function Overview({ cy }: { cy: boolean }) {
           <Panel title="Pod map" note={`${s.pods.filter((p) => p.phase === "Running").length} running pods · grouped by node · fill by CPU`} style={{ flex: "2 1 640px" }}>
             <PodMap nodes={s.nodes} pods={s.pods} />
           </Panel>
-          <Panel title="Capacity forecast" note="linear fit, 7-day window" style={{ flex: "1 1 360px" }}>
-            <Soon what="Days until disks, volumes and memory fill up" when="the Prometheus milestone" />
-          </Panel>
+          <ForecastPanel style={{ flex: "1 1 360px" }} />
         </div>
       </Row>
 
@@ -145,20 +196,8 @@ export default function Overview({ cy }: { cy: boolean }) {
           <Panel title="Service endpoints" note="from the Kubernetes API · click an IP to copy" right={<a href="#/services">All services</a>} style={{ flex: "2 1 640px" }}>
             <ServicesTable services={s.services.filter((x) => x.namespace !== "kube-system" && x.name !== "kubernetes")} nodes={s.nodes} limit={8} />
           </Panel>
-          <Panel title="Change and event stream" note="Kubernetes warnings · Flux changes arrive next" style={{ flex: "1 1 360px" }}>
-            <div style={{ display: "flex", flexDirection: "column", borderTop: "1px solid var(--l1)" }}>
-              {s.events.length === 0 && <div className="soon" style={{ borderTop: 0 }}><b>No warning events in the last hour</b></div>}
-              {s.events.slice(0, 8).map((e, i) => (
-                <div key={i} style={{ display: "flex", gap: 12, padding: "10px 14px", borderBottom: "1px solid var(--l1)" }}>
-                  <span className="m" style={{ fontSize: 11, color: "var(--tx3)", width: 54, flex: "none", paddingTop: 1 }}>{new Date(e.time).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</span>
-                  <div style={{ minWidth: 0 }}>
-                    <span className="m" style={{ color: "var(--crT)", fontSize: 11.5 }}>[{e.reason}]</span>
-                    <span className="m" style={{ color: "var(--tx3)", fontSize: 11 }}> {e.namespace}/{e.object}{e.count > 1 ? ` ×${e.count}` : ""}</span>
-                    <div style={{ fontSize: 12.5, marginTop: 4, color: "var(--tx)", overflowWrap: "anywhere" }}>{e.message}</div>
-                  </div>
-                </div>
-              ))}
-            </div>
+          <Panel title="Change and event stream" note="Flux, Helm, Git and Kubernetes warnings" right={<a href="#/incidents">Timeline</a>} style={{ flex: "1 1 360px" }}>
+            <Stream items={toStream(s.changes, s.events)} limit={9} />
           </Panel>
         </div>
       </Row>

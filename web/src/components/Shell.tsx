@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { clock, useLive } from "../api";
+import { clock, RANGES, useLive, type SourceState } from "../api";
+import { toStream } from "./tables";
 
 export type Skin = "classic" | "cyber";
 
@@ -41,7 +42,8 @@ export default function Shell({ skin, setSkin, route, title, crumbs, tools, chil
   skin: Skin; setSkin: (s: Skin) => void; route: string; title: string; crumbs: [string, string][];
   tools?: ReactNode; children: ReactNode;
 }) {
-  const { summary: s, who, latency, error, updated } = useLive();
+  const { summary: s, who, latency, error, updated, range, setRange } = useLive();
+  const [rangeOpen, setRangeOpen] = useState(false);
   const [now, setNow] = useState(new Date());
   useEffect(() => {
     const t = setInterval(() => setNow(new Date()), 1000);
@@ -49,7 +51,9 @@ export default function Shell({ skin, setSkin, route, title, crumbs, tools, chil
   }, []);
   const boot = useBoot(skin);
   const cy = skin === "cyber";
-  const problems = s?.pods_problem ?? 0;
+  const liveInc = (s?.incidents ?? []).filter((i) => i.state === "Triggered");
+  const covered = new Set(liveInc.flatMap((i) => i.targets));
+  const problems = liveInc.length + (s?.pods ?? []).filter((p) => p.health !== "ok" && p.phase !== "Succeeded" && !covered.has(p.name)).length;
   const initials = (who?.name || who?.user || "").split(/[\s._-]+/).filter(Boolean).map((w) => w[0]).join("").slice(0, 2).toUpperCase();
 
   const BOOT: [string, string][] = [
@@ -58,22 +62,27 @@ export default function Shell({ skin, setSkin, route, title, crumbs, tools, chil
     [`workloads · ${s ? `${s.pods_running}/${s.pods_total} pods running` : "…"}`, s && s.pods_problem ? "warn" : "ok"],
     [`metrics-server · ${s?.metrics_available ? "online" : "no data"}`, s?.metrics_available ? "ok" : "warn"],
     [`services · ${s ? `${s.services_total} mapped · ${s.loadbalancers} load balancers` : "…"}`, "ok"],
-    ["prometheus · alertmanager · loki · not linked yet", "warn"],
+    [`prometheus · ${s?.sources.prometheus === "ok" ? "linked" : s?.sources.prometheus ?? "…"} · alertmanager · ${s?.sources.alertmanager === "ok" ? "linked" : s?.sources.alertmanager ?? "…"}`, s?.sources.prometheus === "ok" && s?.sources.alertmanager === "ok" ? "ok" : "warn"],
     [`authelia session · operator ${who?.user ?? "unknown"} · forward-auth`, who?.user ? "ok" : "warn"],
     ["read-only service account · no secrets", "ok"],
     ["link established · rendering grid", "go"],
   ];
   const TAG: Record<string, [string, string, string]> = { i: ["      ", "#6C8B9C", "#BFE9F5"], ok: ["[ OK ]", "#B6FF3B", "#BFE9F5"], warn: ["[WARN]", "#FFB020", "#FFCF70"], go: ["  >>  ", "#FF2E97", "#FF8BC6"] };
 
-  const feed = (s?.events ?? []).map((e) => ({ t: clock(e.time), src: `[${e.reason.toUpperCase().slice(0, 14)}]`, msg: `${e.kind}/${e.object} · ${e.message}` }));
-  const ticker = feed.length ? feed.concat(feed) : [{ t: clock(now), src: "[OK]", msg: "no warning events in the last hour" }, { t: clock(now), src: "[OK]", msg: "no warning events in the last hour" }];
+  const TCOL: Record<string, string> = { ALERT: "#FF8B8B", K8S: "#FFCF70", FLUX: "#00E5FF", HELM: "#A98BFF", GIT: "#7CFFCB" };
+  const alertFeed = (s?.incidents ?? []).filter((i) => i.state === "Triggered").map((i) => ({ time: i.started ?? "", source: "ALERT", ok: false, title: i.alertname, message: i.summary }));
+  const feed = [...alertFeed, ...toStream(s?.changes ?? [], s?.events ?? [])].slice(0, 14)
+    .map((e) => ({ t: e.time ? clock(e.time) : "--:--:--", src: `[${e.source}]`, col: e.ok ? TCOL[e.source] ?? "#BFE9F5" : TCOL[e.source] === "#FFCF70" ? "#FFCF70" : "#FF8B8B", msg: `${e.title} · ${e.message}` }));
+  const quiet = { t: clock(now), src: "[OK]", col: "#B6FF3B", msg: "no alerts, changes or warnings" };
+  const ticker = feed.length ? feed.concat(feed) : [quiet, quiet];
 
+  const st = (x: SourceState | undefined): [string, string] =>
+    x === "ok" ? ["var(--ok)", "live"] : x === "error" ? ["var(--cr)", "unreachable"] : x === "unlinked" ? ["var(--tx4)", "not linked"] : ["var(--tx4)", "checking"];
   const sources: [string, string, string][] = [
     ["Kubernetes API", error ? "var(--cr)" : s ? "var(--ok)" : "var(--tx4)", error ? "error" : latency != null ? `${latency} ms` : "…"],
     ["metrics-server", s?.metrics_available ? "var(--ok)" : "var(--wa)", s?.metrics_available ? "live" : "no data"],
-    ["Prometheus", "var(--tx4)", "not linked"],
-    ["Alertmanager", "var(--tx4)", "not linked"],
-    ["Loki", "var(--tx4)", "not linked"],
+    ["Prometheus", ...st(s?.sources.prometheus)],
+    ["Alertmanager", ...st(s?.sources.alertmanager)],
   ];
 
   return (
@@ -137,6 +146,20 @@ export default function Shell({ skin, setSkin, route, title, crumbs, tools, chil
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           {tools}
+          <div style={{ position: "relative" }}>
+            <button className="cb" onClick={() => setRangeOpen(!rangeOpen)} aria-expanded={rangeOpen}>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><circle cx="12" cy="12" r="8.5" /><path d="M12 7v5l3 2" /></svg>
+              {RANGES.find(([k]) => k === range)?.[1]}<span style={{ color: "var(--tx3)" }}>UTC</span>
+              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>
+            </button>
+            {rangeOpen && (
+              <div style={{ position: "absolute", right: 0, top: 38, zIndex: 5, width: 220, padding: 6, border: "1px solid var(--l4)", borderRadius: 6, background: "var(--pop)", boxShadow: "0 12px 32px rgba(0,0,0,.45)" }}>
+                {RANGES.map(([k, l]) => (
+                  <button key={k} onClick={() => { setRange(k); setRangeOpen(false); }} style={{ font: "inherit", display: "block", width: "100%", textAlign: "left", cursor: "pointer", padding: "8px 10px", border: 0, borderRadius: 4, fontSize: 12.5, background: range === k ? "var(--sel)" : "transparent", color: range === k ? "var(--selT)" : "var(--tx)" }}>{l}</button>
+                ))}
+              </div>
+            )}
+          </div>
           <span className="cb" aria-label="Auto refresh every 15 seconds" title={updated ? `Updated ${new Date(updated).toLocaleTimeString()}` : undefined} style={{ cursor: "default" }}>
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7" /></svg>15s
           </span>
@@ -162,7 +185,7 @@ export default function Shell({ skin, setSkin, route, title, crumbs, tools, chil
           <div className="cytk" style={{ display: "flex", width: "max-content", height: "100%", alignItems: "center", paddingLeft: 70, animation: "tick 48s linear infinite" }}>
             {ticker.map((e, i) => (
               <span key={i} style={{ display: "inline-flex", gap: 10, paddingRight: 42, fontFamily: "'JetBrains Mono', monospace", fontSize: 11.5, whiteSpace: "nowrap" }}>
-                <span style={{ color: "#6C8B9C" }}>{e.t}</span><span style={{ color: "#FF8B8B" }}>{e.src}</span><span style={{ color: "#DDF6FF" }}>{e.msg}</span>
+                <span style={{ color: "#6C8B9C" }}>{e.t}</span><span style={{ color: e.col }}>{e.src}</span><span style={{ color: "#DDF6FF" }}>{e.msg}</span>
               </span>
             ))}
           </div>

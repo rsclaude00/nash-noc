@@ -29,7 +29,25 @@ export type Summary = {
   services_total: number; services_unhealthy: number; loadbalancers: number; namespaces: number; warnings_1h: number;
   metrics_available: boolean; cpu_pct: number | null; mem_pct: number | null;
   nodes: Node[]; events: KEvent[]; pods: Pod[]; services: Service[];
+  alerts: { critical: number; warning: number; silenced: number } | null;
+  incidents: Incident[] | null; changes: Change[];
+  sources: { prometheus: SourceState; alertmanager: SourceState };
 };
+
+export type Incident = {
+  id: string; alertname: string; scope: string; severity: string; summary: string; description: string;
+  runbook: string | null; started: string | null; count: number; active: number; silenced: number;
+  targets: string[]; state: "Triggered" | "Silenced";
+};
+export type Change = { time: string; source: "GIT" | "FLUX" | "HELM"; ok: boolean; object: string; message: string; revision: string | null };
+export type SourceState = "ok" | "error" | "unknown" | "unlinked";
+export type Grid = { times: number[]; series: Record<string, (number | null)[]> };
+export type History = { linked: boolean; range?: string; cpu_node?: Grid; mem_node?: Grid; cpu_cluster?: Grid; mem_cluster?: Grid; pods_running?: Grid; pods_problem?: Grid };
+export type Latency = { linked: boolean; range?: string; times?: number[]; series?: Record<string, (number | null)[]>; up?: Record<string, boolean> };
+export type ForecastRow = { kind: "filesystem" | "pvc"; name: string; node: string | null; sub: string; used_pct: number; size: number; trend_pct_day: number; days_to_full: number | null };
+export type Forecast = { linked: boolean; window?: string; rows?: ForecastRow[] };
+export type Range = "1h" | "6h" | "24h" | "7d";
+export const RANGES: [Range, string][] = [["1h", "Last 1 hour"], ["6h", "Last 6 hours"], ["24h", "Last 24 hours"], ["7d", "Last 7 days"]];
 
 export type NodeDetail = { node: Node; pods: Pod[]; services: Service[] };
 export type Who = { user: string | null; name: string | null };
@@ -79,10 +97,10 @@ export function usePoll<T>(url: string, ms = 15000) {
 
 export type Live = {
   summary: Summary | null; error: string | null; updated: number | null; latency: number | null;
-  history: Sample[]; who: Who | null;
+  history: Sample[]; who: Who | null; range: Range; setRange: (r: Range) => void; prom: History | null;
 };
 
-export const LiveContext = createContext<Live>({ summary: null, error: null, updated: null, latency: null, history: [], who: null });
+export const LiveContext = createContext<Live>({ summary: null, error: null, updated: null, latency: null, history: [], who: null, range: "6h", setRange: () => undefined, prom: null });
 export const useLive = () => useContext(LiveContext);
 
 export function bytes(n: number | null | undefined): string {
@@ -131,3 +149,12 @@ export function nodeColor(nodes: { name: string }[] | undefined, name: string | 
 export function copy(text: string) {
   navigator.clipboard?.writeText(text).catch(() => undefined);
 }
+
+export function shortDays(d: number | null): string {
+  if (d == null) return "not filling";
+  if (d < 1) return "< 1 day";
+  if (d > 365) return "1 yr+";
+  return `${Math.round(d)} day${Math.round(d) === 1 ? "" : "s"}`;
+}
+
+export const SOURCE_COLORS: Record<string, string> = { GIT: "var(--s2)", FLUX: "var(--ac)", HELM: "var(--n2)", ALERT: "var(--crT)", K8S: "var(--waT)" };
